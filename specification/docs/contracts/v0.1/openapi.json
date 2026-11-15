@@ -1,0 +1,1282 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Spora L0 Relay and Gateway API",
+    "version": "0.1.1",
+    "description": "Normative laboratory contracts C-03/C-04/C-05. Not a completed production E2EE protocol. See relay.md, gateway.md and invariants.md for authorization, transactions, time and retry semantics."
+  },
+  "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/v1/capabilities": {
+      "get": {
+        "operationId": "getCapabilities",
+        "summary": "Read service limits",
+        "x-capability": "none",
+        "responses": {
+          "200": {
+            "description": "Success or idempotent replay; inspect state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceCapabilities"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        },
+        "security": []
+      }
+    },
+    "/v1/queues": {
+      "post": {
+        "operationId": "createQueue",
+        "summary": "Provision one queue with caller-generated credential hashes",
+        "x-capability": "provisioning",
+        "responses": {
+          "200": {
+            "description": "Success or idempotent replay; inspect state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueInfo"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "First durable creation, after commit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueInfo"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueueCreate"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/queues/{queue_id}": {
+      "parameters": [
+        {
+          "name": "queue_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Id"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getQueue",
+        "summary": "Read queue settings",
+        "x-capability": "read or admin",
+        "responses": {
+          "200": {
+            "description": "Success or idempotent replay; inspect state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueInfo"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        },
+        "parameters": [
+          {
+            "name": "generation",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Id"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/queues/{queue_id}/messages/{delivery_id}": {
+      "parameters": [
+        {
+          "name": "queue_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Id"
+          }
+        },
+        {
+          "name": "delivery_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Id"
+          }
+        }
+      ],
+      "put": {
+        "operationId": "storeMessage",
+        "summary": "Persist one immutable route envelope",
+        "x-capability": "write",
+        "responses": {
+          "200": {
+            "description": "Success or idempotent replay; inspect state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoreResponse"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "First durable creation, after commit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoreResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessagePut"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/queues/{queue_id}/messages": {
+      "parameters": [
+        {
+          "name": "queue_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Id"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getMessages",
+        "summary": "Read a consistent snapshot page without consuming",
+        "x-capability": "read",
+        "responses": {
+          "200": {
+            "description": "Success or idempotent replay; inspect state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagePage"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        },
+        "parameters": [
+          {
+            "name": "generation",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Id"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/U64String",
+              "default": "0"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          }
+        ]
+      }
+    },
+    "/v1/queues/{queue_id}/messages/{delivery_id}/consumption": {
+      "parameters": [
+        {
+          "name": "queue_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Id"
+          }
+        },
+        {
+          "name": "delivery_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Id"
+          }
+        }
+      ],
+      "put": {
+        "operationId": "consumeMessage",
+        "summary": "Release a transport copy after durable client inbox",
+        "x-capability": "read",
+        "responses": {
+          "204": {
+            "description": "Idempotent completion; this does not prove E2EE delivery."
+          },
+          "default": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerationRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/queues/{queue_id}/suspend": {
+      "parameters": [
+        {
+          "name": "queue_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Id"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "suspendQueue",
+        "summary": "Reject new delivery IDs while preserving existing obligations",
+        "x-capability": "admin",
+        "responses": {
+          "200": {
+            "description": "Success or idempotent replay; inspect state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueInfo"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerationRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/transfers/{transfer_id}": {
+      "parameters": [
+        {
+          "name": "transfer_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Id"
+          }
+        }
+      ],
+      "put": {
+        "operationId": "enqueueTransfer",
+        "summary": "Accept one immutable gateway transfer",
+        "x-capability": "gateway client or peer",
+        "responses": {
+          "200": {
+            "description": "Success or idempotent replay; inspect state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferStatus"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "First durable creation, after commit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferPut"
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "operationId": "getTransfer",
+        "summary": "Read transfer state in the caller namespace",
+        "x-capability": "gateway owner",
+        "responses": {
+          "200": {
+            "description": "Success or idempotent replay; inspect state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/v1/transfers/{transfer_id}/cancel": {
+      "parameters": [
+        {
+          "name": "transfer_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Id"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "cancelTransfer",
+        "summary": "Stop new forwarding attempts without deleting existing copies",
+        "x-capability": "gateway owner",
+        "responses": {
+          "200": {
+            "description": "Success or idempotent replay; inspect state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "32 random bytes, canonical unpadded base64url",
+        "description": "Scopes are service-local capabilities, not OAuth. See each operation x-capability. Never forward credentials on redirect."
+      }
+    },
+    "responses": {
+      "ErrorResponse": {
+        "description": "Typed failure. HTTP status and retryable must match invariants.md.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Id": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{32}$"
+      },
+      "Sha256": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      },
+      "U64String": {
+        "type": "string",
+        "pattern": "^(0|[1-9][0-9]{0,19})$",
+        "description": "Canonical decimal uint64. Semantic upper bound 18446744073709551615 must also be checked."
+      },
+      "TimeMs": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "Envelope": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]+$",
+        "minLength": 2,
+        "maxLength": 87382,
+        "description": "Canonical unpadded base64url of 1..65536 opaque bytes. Decode, enforce byte length, and re-encode to check canonical form."
+      },
+      "ErrorCode": {
+        "type": "string",
+        "enum": [
+          "INVALID_ARGUMENT",
+          "UNAUTHENTICATED",
+          "FORBIDDEN",
+          "NOT_FOUND",
+          "IDEMPOTENCY_CONFLICT",
+          "GENERATION_MISMATCH",
+          "EXPIRED",
+          "TOO_LARGE",
+          "RETENTION_LIMIT",
+          "POLICY_DENIED",
+          "UNSUPPORTED_VERSION",
+          "QUEUE_SUSPENDED",
+          "QUOTA_EXCEEDED",
+          "RATE_LIMITED",
+          "TEMPORARILY_UNAVAILABLE",
+          "STORAGE_UNAVAILABLE"
+        ]
+      },
+      "Error": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ErrorCode"
+          },
+          "retryable": {
+            "type": "boolean"
+          },
+          "retry_after_ms": {
+            "type": "integer",
+            "minimum": 1000,
+            "maximum": 300000
+          },
+          "request_id": {
+            "$ref": "#/components/schemas/Id"
+          }
+        },
+        "required": [
+          "code",
+          "retryable",
+          "request_id"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "code": {
+                  "enum": [
+                    "QUOTA_EXCEEDED",
+                    "RATE_LIMITED",
+                    "TEMPORARILY_UNAVAILABLE",
+                    "STORAGE_UNAVAILABLE"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "retry_after_ms"
+              ],
+              "properties": {
+                "retryable": {
+                  "const": true
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "retryable": {
+                  "const": false
+                }
+              },
+              "not": {
+                "required": [
+                  "retry_after_ms"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "ServiceCapabilities": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "contract_version": {
+            "const": "0.1.0",
+            "type": "string"
+          },
+          "service_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "relay",
+                "gateway"
+              ]
+            },
+            "minItems": 1,
+            "maxItems": 2,
+            "uniqueItems": true
+          },
+          "max_envelope_bytes": {
+            "const": 65536,
+            "type": "integer"
+          },
+          "max_retention_ms": {
+            "const": 604800000,
+            "type": "integer"
+          },
+          "radio_bundle_max_bytes": {
+            "const": 4096,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "contract_version",
+          "service_id",
+          "roles",
+          "max_envelope_bytes",
+          "max_retention_ms"
+        ]
+      },
+      "QueueCreate": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "queue_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "generation": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "read_token_hash": {
+            "$ref": "#/components/schemas/Sha256"
+          },
+          "write_token_hash": {
+            "$ref": "#/components/schemas/Sha256"
+          },
+          "admin_token_hash": {
+            "$ref": "#/components/schemas/Sha256"
+          }
+        },
+        "required": [
+          "queue_id",
+          "generation",
+          "read_token_hash",
+          "write_token_hash",
+          "admin_token_hash"
+        ]
+      },
+      "QueueInfo": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "queue_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "generation": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "max_envelope_bytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65536
+          },
+          "max_retention_ms": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 604800000
+          },
+          "max_live_bytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "max_live_messages": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000
+          },
+          "suspended": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "queue_id",
+          "generation",
+          "max_envelope_bytes",
+          "max_retention_ms",
+          "max_live_bytes",
+          "max_live_messages",
+          "suspended"
+        ]
+      },
+      "GenerationRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "$ref": "#/components/schemas/Id"
+          }
+        },
+        "required": [
+          "generation"
+        ]
+      },
+      "MessagePut": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "envelope_b64url": {
+            "$ref": "#/components/schemas/Envelope"
+          },
+          "envelope_sha256": {
+            "$ref": "#/components/schemas/Sha256"
+          },
+          "expires_at_ms": {
+            "$ref": "#/components/schemas/TimeMs"
+          }
+        },
+        "required": [
+          "generation",
+          "envelope_b64url",
+          "envelope_sha256",
+          "expires_at_ms"
+        ]
+      },
+      "StorageReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "service_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "queue_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "generation": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "delivery_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "seq": {
+            "$ref": "#/components/schemas/U64String"
+          },
+          "envelope_sha256": {
+            "$ref": "#/components/schemas/Sha256"
+          },
+          "accepted_at_ms": {
+            "$ref": "#/components/schemas/TimeMs"
+          },
+          "expires_at_ms": {
+            "$ref": "#/components/schemas/TimeMs"
+          }
+        },
+        "required": [
+          "service_id",
+          "queue_id",
+          "generation",
+          "delivery_id",
+          "seq",
+          "envelope_sha256",
+          "accepted_at_ms",
+          "expires_at_ms"
+        ]
+      },
+      "StoreResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "stored",
+              "consumed"
+            ]
+          },
+          "receipt": {
+            "$ref": "#/components/schemas/StorageReceipt"
+          }
+        },
+        "required": [
+          "state",
+          "receipt"
+        ]
+      },
+      "PageEntry": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "receipt": {
+            "$ref": "#/components/schemas/StorageReceipt"
+          },
+          "envelope_b64url": {
+            "$ref": "#/components/schemas/Envelope"
+          }
+        },
+        "required": [
+          "receipt",
+          "envelope_b64url"
+        ]
+      },
+      "MessagePage": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "queue_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "generation": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "next_after": {
+            "$ref": "#/components/schemas/U64String"
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PageEntry"
+            },
+            "minItems": 0,
+            "maxItems": 100
+          }
+        },
+        "required": [
+          "queue_id",
+          "generation",
+          "next_after",
+          "has_more",
+          "items"
+        ]
+      },
+      "TransferPut": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "route_handle": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "delivery_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "envelope_b64url": {
+            "$ref": "#/components/schemas/Envelope"
+          },
+          "envelope_sha256": {
+            "$ref": "#/components/schemas/Sha256"
+          },
+          "expires_at_ms": {
+            "$ref": "#/components/schemas/TimeMs"
+          },
+          "allowed_paths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "ip",
+                "meshcore"
+              ]
+            },
+            "minItems": 1,
+            "maxItems": 2,
+            "uniqueItems": true
+          },
+          "priority": {
+            "type": "string",
+            "enum": [
+              "interactive",
+              "control"
+            ]
+          }
+        },
+        "required": [
+          "route_handle",
+          "delivery_id",
+          "envelope_b64url",
+          "envelope_sha256",
+          "expires_at_ms",
+          "allowed_paths",
+          "priority"
+        ]
+      },
+      "TransferStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "gateway_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "transfer_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "route_handle": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "delivery_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "envelope_sha256": {
+            "$ref": "#/components/schemas/Sha256"
+          },
+          "accepted_at_ms": {
+            "$ref": "#/components/schemas/TimeMs"
+          },
+          "expires_at_ms": {
+            "$ref": "#/components/schemas/TimeMs"
+          },
+          "custody_state": {
+            "type": "string",
+            "enum": [
+              "stored",
+              "expired"
+            ]
+          },
+          "forward_state": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "peer_stored",
+              "relay_stored",
+              "blocked",
+              "cancelled",
+              "expired"
+            ]
+          },
+          "radio_eligible": {
+            "type": "boolean"
+          },
+          "last_error": {
+            "type": "string",
+            "enum": [
+              "INVALID_ARGUMENT",
+              "UNAUTHENTICATED",
+              "FORBIDDEN",
+              "NOT_FOUND",
+              "IDEMPOTENCY_CONFLICT",
+              "GENERATION_MISMATCH",
+              "EXPIRED",
+              "TOO_LARGE",
+              "RETENTION_LIMIT",
+              "POLICY_DENIED",
+              "UNSUPPORTED_VERSION",
+              "QUEUE_SUSPENDED",
+              "QUOTA_EXCEEDED",
+              "RATE_LIMITED",
+              "TEMPORARILY_UNAVAILABLE",
+              "STORAGE_UNAVAILABLE",
+              "NO_ROUTE",
+              "RETRY_BUDGET_EXHAUSTED",
+              "LINK_UNAVAILABLE"
+            ]
+          },
+          "next_attempt_at_ms": {
+            "$ref": "#/components/schemas/TimeMs"
+          }
+        },
+        "required": [
+          "gateway_id",
+          "transfer_id",
+          "route_handle",
+          "delivery_id",
+          "envelope_sha256",
+          "accepted_at_ms",
+          "expires_at_ms",
+          "custody_state",
+          "forward_state",
+          "radio_eligible"
+        ]
+      },
+      "ProfileId": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+      },
+      "HelperRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "request_id": {
+                "$ref": "#/components/schemas/Id"
+              },
+              "method": {
+                "const": "list_profiles",
+                "type": "string"
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {},
+                "required": []
+              }
+            },
+            "required": [
+              "request_id",
+              "method",
+              "params"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "request_id": {
+                "$ref": "#/components/schemas/Id"
+              },
+              "method": {
+                "const": "activate",
+                "type": "string"
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "profile_id": {
+                    "$ref": "#/components/schemas/ProfileId"
+                  },
+                  "endpoint_set_id": {
+                    "$ref": "#/components/schemas/Id"
+                  },
+                  "lease_ms": {
+                    "type": "integer",
+                    "minimum": 1000,
+                    "maximum": 3600000
+                  }
+                },
+                "required": [
+                  "profile_id",
+                  "endpoint_set_id",
+                  "lease_ms"
+                ]
+              }
+            },
+            "required": [
+              "request_id",
+              "method",
+              "params"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "request_id": {
+                "$ref": "#/components/schemas/Id"
+              },
+              "method": {
+                "const": "status",
+                "type": "string"
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "activation_id": {
+                    "$ref": "#/components/schemas/Id"
+                  }
+                },
+                "required": [
+                  "activation_id"
+                ]
+              }
+            },
+            "required": [
+              "request_id",
+              "method",
+              "params"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "request_id": {
+                "$ref": "#/components/schemas/Id"
+              },
+              "method": {
+                "const": "rollback",
+                "type": "string"
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "activation_id": {
+                    "$ref": "#/components/schemas/Id"
+                  }
+                },
+                "required": [
+                  "activation_id"
+                ]
+              }
+            },
+            "required": [
+              "request_id",
+              "method",
+              "params"
+            ]
+          }
+        ]
+      },
+      "HelperError": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "INVALID_ARGUMENT",
+              "FORBIDDEN",
+              "NOT_FOUND",
+              "IDEMPOTENCY_CONFLICT",
+              "BUSY",
+              "APPLY_FAILED",
+              "UNSUPPORTED_PLATFORM"
+            ]
+          }
+        },
+        "required": [
+          "code"
+        ]
+      },
+      "HelperProfile": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "profile_id": {
+            "$ref": "#/components/schemas/ProfileId"
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "manifest_sha256": {
+            "$ref": "#/components/schemas/Sha256"
+          },
+          "supported_os": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "linux",
+                "openwrt",
+                "windows"
+              ]
+            },
+            "minItems": 1,
+            "maxItems": 3
+          }
+        },
+        "required": [
+          "profile_id",
+          "version",
+          "manifest_sha256",
+          "supported_os"
+        ]
+      },
+      "HelperResult": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "profiles": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/HelperProfile"
+                },
+                "minItems": 0,
+                "maxItems": 100
+              }
+            },
+            "required": [
+              "profiles"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "activation_id": {
+                "$ref": "#/components/schemas/Id"
+              },
+              "state": {
+                "const": "applied",
+                "type": "string"
+              },
+              "expires_at_ms": {
+                "$ref": "#/components/schemas/TimeMs"
+              }
+            },
+            "required": [
+              "activation_id",
+              "state",
+              "expires_at_ms"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "applied",
+                  "rolled_back",
+                  "expired",
+                  "failed"
+                ]
+              },
+              "profile_id": {
+                "$ref": "#/components/schemas/ProfileId"
+              },
+              "expires_at_ms": {
+                "$ref": "#/components/schemas/TimeMs"
+              }
+            },
+            "required": [
+              "state",
+              "profile_id",
+              "expires_at_ms"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "state": {
+                "const": "rolled_back",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          }
+        ]
+      },
+      "HelperResponse": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "request_id": {
+                "$ref": "#/components/schemas/Id"
+              },
+              "ok": {
+                "const": true,
+                "type": "boolean"
+              },
+              "result": {
+                "$ref": "#/components/schemas/HelperResult"
+              }
+            },
+            "required": [
+              "request_id",
+              "ok",
+              "result"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "request_id": {
+                "$ref": "#/components/schemas/Id"
+              },
+              "ok": {
+                "const": false,
+                "type": "boolean"
+              },
+              "error": {
+                "$ref": "#/components/schemas/HelperError"
+              }
+            },
+            "required": [
+              "request_id",
+              "ok",
+              "error"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

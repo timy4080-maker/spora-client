@@ -1,0 +1,25 @@
+[package]
+name = "spora-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "spora"
+path = "src/main.rs"
+
+[dependencies]
+spora-core.workspace = true
+spora-synthetic.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+tokio.workspace = true
+axum.workspace = true
+reqwest.workspace = true
+rusqlite.workspace = true
+base64.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

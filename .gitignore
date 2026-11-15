@@ -1,0 +1,14 @@
+/target/
+/demo-data/
+/.local/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+test-keystore.json
+queue.json
+relay.json
+pairing-*.json
+.env
+.env.*
+!.env.example

@@ -1,0 +1,80 @@
+    Checking spora-cli v0.1.0 (C:\projects\spora-client\crates\spora-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.81s
+   Compiling spora-cli v0.1.0 (C:\projects\spora-client\crates\spora-cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.57s
+     Running unittests src\lib.rs (target\debug\build\spora-cli/0378e6408c31e390\out\spora_cli-0378e6408c31e390.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\debug\build\spora-cli/5439cd80e829df7b\out\spora-5439cd80e829df7b.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\flows.rs (target\debug\build\spora-cli/f959e06309611b30\out\flows-f959e06309611b30.exe)
+
+running 29 tests
+test cbor_golden_vector_and_noncanonical_or_invalid_utf8_inputs ... ok
+test explicit_test_profile_and_missing_key_fail_closed ... ok
+test outgoing_ttl_has_no_incoming_clock_allowance_and_retry_never_extends_it ... ok
+test concurrent_same_request_has_one_commit_and_three_jobs ... ok
+test one_cas_conflict_rolls_back_all_devices_and_sender_sequence ... ok
+test outbox_admission_cannot_commit_half_a_multidevice_send ... ok
+test malformed_page_does_not_advance_cursor_or_create_consume_jobs ... ok
+test deleted_server_payload_survives_storage_error_and_receiver_restart ... ok
+test fetch_commit_recovers_without_get_and_before_consume ... ok
+test authenticated_invalid_application_commits_state_without_message_or_receipt ... ok
+test forged_application_receipt_cannot_mark_a_message_delivered ... ok
+test cli_http_roundtrip_over_real_loopback_and_restart ... ok
+test lost_put_and_consume_responses_retry_same_id_without_loss ... ok
+test admission_rejects_whole_page_and_never_evicts_consumed_pending ... ok
+test process_crash_after_consume_ack_recovers_apply_and_consume_separately ... ok
+test late_device_receipt_updates_fact_without_restarting_cancelled_send ... ok
+test queue_capabilities_and_device_generations_do_not_cross_boundaries ... ok
+test sessions_and_ciphertexts_are_independent_for_each_device ... ok
+test request_retry_returns_same_message_and_conflict_never_mutates_state ... ok
+test read_only_status_does_not_create_read_receipts_and_journal_gap_is_explicit ... ok
+test queued_restart_and_relay_ack_are_not_device_delivery ... ok
+test unauthenticated_ciphertext_never_advances_session ... ok
+test pending_key_and_unsupported_suite_survive_consume_expiry_and_gc ... ok
+test unknown_error_quarantines_without_eviction_and_needs_explicit_retry ... ok
+test process_crashes_before_and_after_send_commit_have_atomic_results ... ok
+test duplicate_ciphertext_applies_once_and_uses_original_receipt ... ok
+test process_crashes_around_inbox_commit_do_not_consume_early ... ok
+test two_peer_devices_and_own_sync_have_independent_facts_and_queues ... ok
+test process_crashes_around_apply_commit_leave_one_projection_and_receipt ... ok
+
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.70s
+
+     Running unittests src\lib.rs (target\debug\build\spora-core/70ca912a83a399e9\out\spora_core-70ca912a83a399e9.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\build\spora-synthetic/9e286088c18d3575\out\spora_synthetic-9e286088c18d3575.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests spora_cli
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests spora_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests spora_synthetic
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

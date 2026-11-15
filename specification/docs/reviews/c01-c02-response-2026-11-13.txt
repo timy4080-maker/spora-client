@@ -1,0 +1,66 @@
+Ревью принимаю по существу. Оно право и в главном методологическом пункте: в репозитории нет ни строчки моего кода, поэтому «21/21» — это не свидетельство приёмки, а неподтверждённое утверждение из чата. Больше я его как аргумент не привожу. Ниже — ретракция завышенных claims, замена механизмов по каждой находке и решения, которые надо зафиксировать в контрактах до закрепления API.
+Оговорка о границах: мне доступны только README.md, client-core.md, roles.md, ADR-0002, openapi.json. Текстов invariants.md, acceptance.md, work-packages.md у меня нет — IDs I-07/08/11/12/13 и AC-01/05/07/08/14/17 я использую по вашей ссылке, не по прочитанному тексту. Пришлите их, чтобы привязать решения к точным формулировкам.
+1. Что я отзываю
+Моё утверждение	Статус
+«21/21 passed» как доказательство соответствия C-01/C-02	Отозвано. Артефактов в репо нет, независимой проверки нет
+P1: sidecar-маркер = защита от отката БД	Отозвано. Маркер константен, откат внутри той же установки не детектируется
+P1: boot_epoch устраняет nonce-reuse	Отозвано. 32 бита — birthday-оценка ~39% на 65536 эпох; reuse возникает только при пересечении счётчиков, т.е. это не механизм, а вероятность
+P6: catch-all → rejected как «робастность»	Отозвано как вредное. Превращает recoverable error в окончательную потерю после consume
+P7: шифрование session state = at-rest защита профиля	Сужено. Защищены выбранные поля; история, contacts, старые WAL/backup — нет. Плюс баг регенерации KEK
+S7: отсутствие padding = нарушение C-02	Переклассифицировано. В ролях нет обещания устранить глобальную корреляцию; это документируемое ограничение метаданных
+«Relay receipt обязан быть подписан»	Отозвано. В v0.1 аутентификация — TLS-канал; подпись всё равно не доказывает ни независимость, ни факт хранения
+Отсутствие FS/PCS у TestProvider как находка	Снято. Для синтетического mock это ожидаемо; дефектом было бы принятие его рабочим профилем
+Правка собственного AES-GCM wire format	Признано scope creep. Это территория SEC-01, а не патч Core
+Ваша рамка приоритетов (P1/P2 как приоритет разработки, не оценка уязвимости продукта) корректнее моей «Critical/High» — продукта нет.
+2. Находки 1–7: чем заменяем
+1. Откат состояния. Согласен полностью. additionally: sidecar, который меняется на каждом commit, требует атомарности между БД и файлом — это 2PC, и crash между шагами даёт либо ложную блокировку, либо пропущенный откат; клон полного профиля копирует оба артефакта. Поэтому файловое сравнение не годится в принципе. Приемлемые классы решений (выбор — SEC-01/SEC-02):
+монотонная эпоха в hardware-backed keystore (TPM/SE/StrongBox/Keychain), инкремент до первого использования nonce после открытия; crash даёт разрыв, не повтор;
+регистрация generation сессии у контрагента/релея: расхождение при открытии → продолжение запрещено;
+процедурный вариант: любая неопределённость свежести снимка → уничтожение ключей сессии и новый авторизованный handshake, без «молчаливого продолжения».
+Тест-матрица ровно ваша: перенос БД без marker; откат БД при сохранённом marker; клон полного профиля на второе устройство одновременно.
+2. Типизированные отказы вместо catch-all. Согласен. Таксономия, которую фиксируем:
+Класс	Примеры	Действие
+terminal crypto	INVALID_CIPHERTEXT, UNSUPPORTED_SUITE	delta не фиксируется, bounded rejection, receipt нет
+terminal app	expired, retention_horizon, binding, schema	delta фиксируется, bounded rejection, receipt нет
+deferred	NEED_KEY_MATERIAL	pending_key, admission control, без вытеснения единственной копии
+retryable	CAS_CONFLICT, store busy/IO	остаётся durable (stored/applying + lease), retry от свежего snapshot
+unknown	дефект программы	карантин + диагностика + сигнал оператору; не rejection, не автоудаление
+Consume и apply развязаны (A2): consume может завершиться, пока apply в карантине; blob остаётся локально durable.
+3. Per-device E2EE. Согласен, это дефект показанного алгоритма, а не оптимизация. Замена: snapshot = список (device_id, session_id, expected_revision, route_bindings[]); prepare_encrypt на каждое устройство; маршруты фильтруются по destination binding; одна транзакция коммитит все session deltas + все конверты + jobs + operation + snapshot; любой проигравший CAS отбрасывает весь план. L0: один реальный клиент + одно моделируемое sync-устройство с независимым ключом — AC-08 иначе нечестен.
+4. Атомарное резервирование повтора. Согласен: проверки вне транзакции — TOCTOU. Механизм:
+CREATE UNIQUE INDEX ux_jobs_active
+  ON jobs(message_id, destination_device, route_id)
+  WHERE state IN ('pending','in_flight','backoff');
+Перечитывание cache row и активных jobs внутри BEGIN IMMEDIATE; резервирование через INSERT … ON CONFLICT DO NOTHING; бюджеты (profile/contact/source/radio) списываются в той же транзакции. Пока receipt жив — повторяем сохранённые envelope и delivery_id (идемпотентный PUT), новую operation не создаём; после expiry — отдельное решение о новой receipt operation, срок прежнего ciphertext не продлеваем. t08 дополняем конкурентным запуском, рестартом, длинным replay через много cooldown и разными digest.
+5. Создание vs открытие профиля. Согласен. В meta — schema_version, profile_id, kek_id (идентификатор, не материал). Открытие существующего профиля требует записи в keystore с этим kek_id; отсутствие/несоответствие → профиль заблокирован (ни крипто, ни consume), явная диагностика, никакой генерации подменного ключа. Инициализация нового профиля — атомарная (keystore + БД + схема) с откатом. t27 заменяем на тест «отсутствует KEK у существующего профиля» и документированное остаточное раскрытие старых backup/WAL.
+6. Разделение допусков часов и транспортного обязательства. Согласен, контрпример арифметически верен. Фиксируем:
+исходящее:  expires_at_ms ≤ now_local + max_retention_ms − margin
+            margin = дрейф часов + очереди/транспорт (конфиг), пересечение с capabilities маршрутов
+входящее:   now ≤ deliver_before_ms + 30_000      # допуск часов только здесь
+маппинг:    deliver_before_ms = expires_at_ms     # тождество, в invariants.md
+retry:      expiry не изменяется; RETENTION_LIMIT — terminal, видимое состояние, не вечный queued
+7. Миграции. Согласен. PRAGMA user_version, список миграций, каждый шаг в одной транзакции, отдельная миграция формата секретов с проверкой kek_id, тест прерывания upgrade. Альтернатива, которую надо выбрать явно: L0-профили одноразовые → документированный отказ от совместимости и явное пересоздание. Обещать «совместимый патч» без этого нельзя.
+3. A1–A7: решения, которые фиксируем
+ID	Решение	Владелец
+A1	Типизированный PreparedPlan: device_plans[{device_id, session_id, expected_revision, session_delta, ciphertext, dependencies}], route_plans[{device_id, route_id, route_version, route_state_delta, envelope}], required_previous_operations[{id, kind, readiness, transport_constraint}], измеренный overhead. Commit покрывает весь план; proposed_route_state_delta не отбрасывается. Dependency, не влезающая в radio budget, ждёт допустимого пути с видимым pending	CLIENT-01 + SEC-01
+A2	В TX1 — inbox rows + cursor + durable consume jobs (service_id, queue_id, generation, delivery_id). Consume worker и apply worker независимо сканируют БД после restart; восстановление не зависит от Python-списка	DELIVERY-01
+A3	Admission до TX1: лимиты live inbox (rows/bytes), rejections, digest cache, outbox, индексов, резерв диска. При исчерпании — не читаем новую страницу, не двигаем курсор, не consume. Единственный неприменённый envelope после consume не вытесняется никогда. Ответ на «70→64»: шесть отклоняются на admission (не сохранены, не consumed, остаются у релея), а не вытесняются	CLIENT-01 + C-08
+A4	Job хранит снимок route_version, trust_anchor_id, operator_id, failure_domain, destination_device, queue_id, generation, digest, expiry; lease + worker_id для возврата зависшего in_flight; поздний ACK валидируется по сохранённому кортежу; cancel линеаризуется транзакцией; политика перепроверяется перед dispatch	DELIVERY-01
+A5	Явная команда mark_read(message_id) (policy-gated), get_message без побочных эффектов; security_attention_required{scope: profile|contact|message, ref, reason} с необязательным message_id; subscribe: journal_base_seq, согласованная граница snapshot, явный JOURNAL_RANGE_LOST вместо молчаливого GC	CLIENT-01 + контракт-пакет
+A6	Выбираем store-per-profile (одна БД = один профиль), profile_id в meta с проверкой при открытии. Digest cache key = (session_id, session_generation, peer_device_binding, digest). Четыре механизма идемпотентности с разными сроками не подменяют друг друга; после вытеснения digest cache логический dedup не даёт расшифровать повтор с удалённым ratchet key — это документируемое ограничение, а не гарантия	CLIENT-01
+A7	Явно для всех пишущих соединений: journal_mode=WAL, synchronous=FULL, busy_timeout, wal_autocheckpoint; fsync каталога при создании. В WAL писатели синхронизируют WAL на каждом commit только при FULL, при NORMAL durability теряется [[4]]. Модель отказов и предположения о ФС/носителе документируются; kill −9, power loss и откат backup — три разные проверки	CLIENT-01 + C-08
+По CBOR: строгий отказ на duplicate keys и invalid UTF-8 — это наш выбор, а не требование RFC: такие items well-formed, но invalid, и поведение generic decoder оставлено реализатору [[11]]. Значит правило надо нормировать в контракте и закрепить положительными/отрицательными межреализационными векторами ApplicationOperation, которых в fixtures.json сейчас нет. Владелец — SEC-01 + контракт-пакет.
+4. Порядок следующей итерации — принимаю ваш, с одним уточнением
+Ваш шаг 2 («поместить в репозиторий минимальный runnable Core») становится первым по факту, потому что корневая проблема этого цикла — не дефекты патчей, а отсутствие проверяемого артефакта. Предлагаю состав первого коммита:
+contracts/v0.1/invariants.md      ← правки: expiry-политика, admission/GC, scope событий,
+                                     journal resync, digest-cache scope, CBOR validity rules
+core/schema.sql                   ← user_version=1, ux_jobs_active, consume_jobs, inbox states,
+                                     budgets, meta(profile_id, schema_version, kek_id)
+core/errors.py                    ← таксономия §2 (terminal/deferred/retryable/quarantine)
+core/store.py                     ← явные pragmas, миграции, profile open/create
+core/inbox.py, core/consume.py    ← независимые workers, lease, восстановление из БД
+core/send.py                      ← per-device PreparedPlan, атомарный multi-session commit
+providers/synthetic/              ← отдельный пакет, явно синтетический, вне рабочего allowlist
+tests/                            ← crash/restart/quota/concurrency до транспорта
+Что я обязуюсь предъявлять как свидетельство: хеш коммита + лог CI, а не числа из чата. Криптографические гарантии — только после SEC-01 spike на pinned библиотеке (атомарный store adapter, handshake, reorder/skipped keys, crypto-valid/app-invalid, dependencies, измеренный overhead); правки собственного AES-GCM из обсуждения в репозиторий не переносятся.
+Явно не переносятся как готовые защиты: P1 (marker/epoch), P6 (catch-all), P7 (автогенерация KEK), P8 (граница с +30s на отправке).

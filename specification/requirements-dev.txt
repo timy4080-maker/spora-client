@@ -1,0 +1,4 @@
+# Dependencies of tools/validate_contracts.py; Python 3.10+ recommended.
+# Transfer snapshot verified with jsonschema 4.10.3 and cryptography 41.0.7.
+jsonschema>=4.10,<5
+cryptography>=41
