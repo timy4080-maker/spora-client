@@ -4,7 +4,7 @@
 
 ## Результат
 
-Повторная проверка после ревью 15.11.2026: fmt и clippy `-D warnings` — PASS; 37 интеграционных сценариев и 2 unit tests — PASS. [Новый лог](verification/review-checks.txt) включает классификацию extended SQLite codes, реальный SQLITE_FULL в send/apply, history admission, per-source recovery, replay boundaries, receipt diagnostics, retry_after и конечный retry budget. Таблица ниже сохраняет свидетельство исходного этапа. CI Linux/Windows добавлен, но его удалённый запуск в этой сессии не заявляется.
+Повторная проверка после ревью 15.11.2026: fmt и clippy `-D warnings` — PASS; 38 интеграционных сценариев и 2 unit tests — PASS. [Новый лог](verification/review-checks.txt) включает классификацию extended SQLite codes, реальный SQLITE_FULL в send/apply, history admission, per-source recovery, replay boundaries, receipt diagnostics, retry_after и конечный retry budget. Таблица ниже сохраняет свидетельство исходного этапа. CI Linux/Windows добавлен, но его удалённый запуск в этой сессии не заявляется.
 
 | Проверка | Результат | Свидетельство |
 |---|---|---|

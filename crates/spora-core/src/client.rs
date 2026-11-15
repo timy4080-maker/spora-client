@@ -44,11 +44,14 @@ pub struct FetchReport {
 }
 
 #[derive(Default, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SourceReport {
     pub source_id: String,
     pub saved: usize,
     pub paused: bool,
     pub error: Option<String>,
+    pub attempts: u32,
+    pub next_attempt_ms: i64,
 }
 
 fn plan_device(
@@ -434,6 +437,11 @@ impl Client {
                 report.sources.push(status);
                 continue;
             }
+            if now < status.next_attempt_ms {
+                report.deferred += 1;
+                report.sources.push(status);
+                continue;
+            }
             let result = transport
                 .fetch(&source, cursor, limit, now)
                 .and_then(|page| self.ingest_page(&source, cursor, &page, faults));
@@ -441,6 +449,8 @@ impl Client {
                 Ok(saved) => {
                     status.saved = saved;
                     status.error = None;
+                    status.attempts = 0;
+                    status.next_attempt_ms = 0;
                     report.saved += saved;
                     self.conn.execute("DELETE FROM meta WHERE key=?1", [&key])?;
                 }
@@ -450,6 +460,9 @@ impl Client {
                     }
                     status.paused = !error.retryable() && !matches!(error, Error::Quota);
                     status.error = Some(error.code().into());
+                    status.attempts = status.attempts.saturating_add(1);
+                    status.next_attempt_ms =
+                        now.saturating_add(retry_delay_ms(status.attempts.into(), &error));
                     let tx = self
                         .conn
                         .transaction_with_behavior(TransactionBehavior::Immediate)?;

@@ -19,4 +19,6 @@
 
 Проверка FULL использует trigger с записью 64 MiB внутри настоящей SQLite-транзакции и действующий max_page_count. Проверены отсутствие частичного send, сохранность уже consumed inbox и повторный apply после удаления причины и reopen. Это не испытание физического исчерпания диска или потери питания.
 
+Fetch также сохраняет per-source attempts/next_attempt_ms и соблюдает exponential jitter/retry_after после restart. В отличие от конечного outbox job, источник — постоянная подписка: временные отказы автоматически повторяются без общего предела числа запросов. Backoff одного источника не задерживает остальные; `retry-source` является явным операторским сбросом его задержки и диагностики.
+
 Классификация использует [коды SQLite](https://www.sqlite.org/rescode.html) и поведение [max_page_count](https://www.sqlite.org/pragma.html#pragma_max_page_count).

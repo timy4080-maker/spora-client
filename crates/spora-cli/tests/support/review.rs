@@ -1,5 +1,42 @@
 use super::*;
 
+#[test]
+fn source_retry_after_is_durable_and_does_not_block_other_sources() {
+    let lab = Lab::new();
+    let mut bob = lab.open("bob1");
+    let mut extra = bob.sources().unwrap()[0].1.clone();
+    extra.queue_id = new_id();
+    bob.add_source(&extra).unwrap();
+    let report = bob.fetch(&RetryLater, NOW, 100, &NoFaults).unwrap();
+    assert_eq!(report.deferred, 2);
+    assert!(
+        report
+            .sources
+            .iter()
+            .all(|s| s.attempts == 1 && s.next_attempt_ms == NOW + 45_000)
+    );
+    drop(bob);
+    let mut bob = lab.open("bob1");
+    let early = bob
+        .fetch(&RetryLater, NOW + 44_999, 100, &NoFaults)
+        .unwrap();
+    assert!(early.sources.iter().all(|s| s.attempts == 1));
+    let sources = bob.sources().unwrap();
+    bob.retry_source(&sources[1].0).unwrap();
+    let healthy = SourcesTransport {
+        bad_queue: sources[0].1.queue_id.clone(),
+        quota: false,
+        bad_calls: Cell::new(0),
+    };
+    let report = bob.fetch(&healthy, NOW + 44_999, 100, &NoFaults).unwrap();
+    assert_eq!((report.saved, report.deferred), (1, 1));
+    assert_eq!(healthy.bad_calls.get(), 0);
+    let later = bob
+        .fetch(&RetryLater, NOW + 45_000, 100, &NoFaults)
+        .unwrap();
+    assert_eq!(later.sources[0].attempts, 2);
+}
+
 struct RetryLater;
 impl Transport for RetryLater {
     fn put(&self, _: &Route, _: &str, _: &MessagePut, _: i64) -> Result<StorageReceipt> {
@@ -9,7 +46,10 @@ impl Transport for RetryLater {
         ))
     }
     fn fetch(&self, _: &Source, _: u64, _: usize, _: i64) -> Result<MessagePage> {
-        unreachable!()
+        Err(http_retry_error(
+            429,
+            br#"{"code":"RATE_LIMITED","retry_after_ms":45000}"#,
+        ))
     }
     fn consume(&self, _: &Source, _: &str, _: i64) -> Result<()> {
         Err(http_retry_error(

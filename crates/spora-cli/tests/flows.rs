@@ -690,12 +690,27 @@ fn admission_rejects_whole_page_and_never_evicts_consumed_pending() {
     assert_eq!(c.fetch(&lab.relay, NOW, 50, &NoFaults).unwrap().deferred, 1);
     assert_eq!(c.sources().unwrap()[0].2, 0);
     assert_eq!(lab.count("bob1", "consume_jobs"), 0);
-    assert_eq!(c.fetch(&lab.relay, NOW, 1, &NoFaults).unwrap().saved, 1);
+    assert_eq!(
+        c.fetch(&lab.relay, NOW + 30_001, 1, &NoFaults)
+            .unwrap()
+            .saved,
+        1
+    );
     c.consume(&lab.relay, NOW, 50, &NoFaults).unwrap();
-    assert_eq!(c.fetch(&lab.relay, NOW, 1, &NoFaults).unwrap().deferred, 1);
+    assert_eq!(
+        c.fetch(&lab.relay, NOW + 30_001, 1, &NoFaults)
+            .unwrap()
+            .deferred,
+        1
+    );
     assert_eq!(c.snapshot().unwrap()["inbox_live"], 1);
     c.apply(&SyntheticProvider, NOW, 50, &NoFaults).unwrap();
-    assert_eq!(c.fetch(&lab.relay, NOW, 1, &NoFaults).unwrap().saved, 1);
+    assert_eq!(
+        c.fetch(&lab.relay, NOW + 60_002, 1, &NoFaults)
+            .unwrap()
+            .saved,
+        1
+    );
 }
 
 #[test]
