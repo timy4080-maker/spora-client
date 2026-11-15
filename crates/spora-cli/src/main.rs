@@ -114,6 +114,12 @@ enum Command {
         #[arg(long)]
         profile: PathBuf,
     },
+    RetrySource {
+        #[arg(long)]
+        profile: PathBuf,
+        #[arg(long)]
+        source: String,
+    },
     BlockRestore {
         #[arg(long)]
         profile: PathBuf,
@@ -127,6 +133,10 @@ enum Command {
         inbox_bytes: usize,
         #[arg(long, default_value_t = 4096)]
         outbox_rows: usize,
+        #[arg(long, default_value_t = 4096)]
+        history_rows: usize,
+        #[arg(long, default_value_t = 16_777_216)]
+        history_bytes: usize,
     },
     Gc {
         #[arg(long)]
@@ -349,6 +359,10 @@ fn run(args: Args) -> Result<()> {
         Command::RetryQuarantine { profile } => {
             output(json!({"retried":Client::open(&profile)?.retry_quarantine()?}))
         }
+        Command::RetrySource { profile, source } => {
+            Client::open(&profile)?.retry_source(&source)?;
+            output(json!({"retried_source":source}))
+        }
         Command::BlockRestore { profile } => {
             Client::open(&profile)?.lock_restore()?;
             output(json!({"state":"restore-blocked"}))
@@ -358,11 +372,15 @@ fn run(args: Args) -> Result<()> {
             inbox_rows,
             inbox_bytes,
             outbox_rows,
+            history_rows,
+            history_bytes,
         } => {
             Client::open(&profile)?.set_limits(Limits {
                 inbox_rows,
                 inbox_bytes,
                 outbox_rows,
+                history_rows,
+                history_bytes,
             })?;
             output(json!({"updated":true}))
         }
@@ -386,16 +404,16 @@ fn step(
 ) -> Result<serde_json::Value> {
     Ok(match worker {
         Worker::Dispatch => json!(client.dispatch(transport, now, limit, faults)?),
-        Worker::Fetch => json!({"saved":client.fetch(transport,now,limit,faults)?}),
+        Worker::Fetch => json!(client.fetch(transport, now, limit, faults)?),
         Worker::Consume => json!(client.consume(transport, now, limit, faults)?),
         Worker::Apply => json!(client.apply(&SyntheticProvider, now, limit, faults)?),
         Worker::Tick => {
             let sent = client.dispatch(transport, now, limit, faults)?;
-            let saved = client.fetch(transport, now, limit, faults)?;
+            let fetched = client.fetch(transport, now, limit, faults)?;
             let consumed = client.consume(transport, now, limit, faults)?;
             let applied = client.apply(&SyntheticProvider, now, limit, faults)?;
             let receipts = client.dispatch(transport, now, limit, faults)?;
-            json!({"sent":sent,"saved":saved,"consumed":consumed,"applied":applied,"receipts":receipts})
+            json!({"sent":sent,"saved":fetched.saved,"fetch":fetched,"consumed":consumed,"applied":applied,"receipts":receipts})
         }
     })
 }

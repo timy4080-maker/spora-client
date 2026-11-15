@@ -19,6 +19,8 @@ use std::{
 use tempfile::TempDir;
 
 const NOW: i64 = 1_800_000_000_000;
+#[path = "support/review.rs"]
+mod review;
 struct Lab {
     _temp: TempDir,
     root: PathBuf,
@@ -531,9 +533,17 @@ impl CryptoProvider for FailDecrypt {
     }
     fn prepare_decrypt(&self, _: &Session, _: &[u8]) -> Result<PreparedCrypto> {
         Err(match self.kind {
-            "temporary" => Error::Io(std::io::Error::other("injected storage failure")),
+            "temporary" => Error::Io(std::io::Error::from(std::io::ErrorKind::WouldBlock)),
             "key" => Error::NeedKey,
             "suite" => Error::UnsupportedSuite,
+            "constraint" => Error::Sql(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE),
+                None,
+            )),
+            "corrupt" => Error::Sql(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                None,
+            )),
             _ => Error::Internal,
         })
     }
@@ -677,21 +687,15 @@ fn admission_rejects_whole_page_and_never_evicts_consumed_pending() {
         ..Limits::default()
     })
     .unwrap();
-    assert!(matches!(
-        c.fetch(&lab.relay, NOW, 50, &NoFaults),
-        Err(Error::Quota)
-    ));
+    assert_eq!(c.fetch(&lab.relay, NOW, 50, &NoFaults).unwrap().deferred, 1);
     assert_eq!(c.sources().unwrap()[0].2, 0);
     assert_eq!(lab.count("bob1", "consume_jobs"), 0);
-    assert_eq!(c.fetch(&lab.relay, NOW, 1, &NoFaults).unwrap(), 1);
+    assert_eq!(c.fetch(&lab.relay, NOW, 1, &NoFaults).unwrap().saved, 1);
     c.consume(&lab.relay, NOW, 50, &NoFaults).unwrap();
-    assert!(matches!(
-        c.fetch(&lab.relay, NOW, 1, &NoFaults),
-        Err(Error::Quota)
-    ));
+    assert_eq!(c.fetch(&lab.relay, NOW, 1, &NoFaults).unwrap().deferred, 1);
     assert_eq!(c.snapshot().unwrap()["inbox_live"], 1);
     c.apply(&SyntheticProvider, NOW, 50, &NoFaults).unwrap();
-    assert_eq!(c.fetch(&lab.relay, NOW, 1, &NoFaults).unwrap(), 1);
+    assert_eq!(c.fetch(&lab.relay, NOW, 1, &NoFaults).unwrap().saved, 1);
 }
 
 #[test]
@@ -1154,6 +1158,16 @@ fn cbor_golden_vector_and_noncanonical_or_invalid_utf8_inputs() {
     let bytes = encode_operation(&op).unwrap();
     assert_eq!(hex_string(&bytes), expected);
     assert_eq!(decode_operation(&bytes).unwrap(), op);
+    for sender_seq in [0, u64::MAX] {
+        let boundary = Operation {
+            sender_seq,
+            ..op.clone()
+        };
+        assert_eq!(
+            decode_operation(&encode_operation(&boundary).unwrap()).unwrap(),
+            boundary
+        );
+    }
     let mut invalid = bytes.clone();
     let n = invalid.len();
     invalid[n - 2] = 0xff;
@@ -1181,13 +1195,12 @@ fn read_only_status_does_not_create_read_receipts_and_journal_gap_is_explicit() 
     let mut c = lab.open("alice");
     c.maintenance(NOW).unwrap();
     assert!(matches!(c.events(0), Err(Error::JournalRangeLost)));
-    assert!(
-        c.snapshot().unwrap()["journal_base_seq"]
-            .as_str()
-            .unwrap()
-            .parse::<u64>()
-            .unwrap()
-            > 1
+    assert!(c.snapshot().unwrap()["journal_base_seq"].as_u64().unwrap() > 1);
+    let snapshot = c.snapshot().unwrap();
+    let base = snapshot["journal_base_seq"].as_u64().unwrap();
+    assert_eq!(
+        c.events(base - 1).unwrap()["journal_base_seq"],
+        snapshot["journal_base_seq"]
     );
 }
 

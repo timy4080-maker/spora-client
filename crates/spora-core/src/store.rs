@@ -164,7 +164,12 @@ impl Client {
         &self.directory
     }
     pub fn set_limits(&mut self, limits: Limits) -> Result<()> {
-        if limits.inbox_rows == 0 || limits.inbox_bytes == 0 || limits.outbox_rows == 0 {
+        if limits.inbox_rows == 0
+            || limits.inbox_bytes == 0
+            || limits.outbox_rows == 0
+            || limits.history_rows == 0
+            || limits.history_bytes == 0
+        {
             return Err(Error::InvalidArgument("positive limits required"));
         }
         self.conn.execute(

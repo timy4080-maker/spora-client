@@ -4,13 +4,35 @@ use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use spora_core::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+const RECEIVE_WINDOW: u64 = 256;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct State {
     key: String,
     sent: u64,
-    received: BTreeMap<u64, String>,
+    #[serde(deserialize_with = "received_counters")]
+    received: BTreeSet<u64>,
+}
+
+// Open existing test profiles without retaining unused ciphertext digests.
+fn received_counters<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<BTreeSet<u64>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Counters {
+        Current(BTreeSet<u64>),
+        Legacy(BTreeMap<String, String>),
+    }
+    Ok(match Counters::deserialize(deserializer)? {
+        Counters::Current(counters) => counters,
+        Counters::Legacy(counters) => counters
+            .into_keys()
+            .map(|key| key.parse::<u64>().map_err(serde::de::Error::custom))
+            .collect::<std::result::Result<_, _>>()?,
+    })
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -39,7 +61,7 @@ pub fn initial_state(shared_key: &str) -> Result<Vec<u8>> {
     Ok(serde_json::to_vec(&State {
         key: shared_key.into(),
         sent: 0,
-        received: BTreeMap::new(),
+        received: BTreeSet::new(),
     })?)
 }
 fn state(session: &Session) -> Result<State> {
@@ -153,18 +175,17 @@ impl CryptoProvider for SyntheticProvider {
             &serde_json::to_vec(&(c.counter, &c.body))?,
             &c.tag,
         )?;
+        let high = s.received.last().copied().unwrap_or(0);
         if c.counter == 0
-            || s.received.contains_key(&c.counter)
-            || s.received
-                .first_key_value()
-                .is_some_and(|(first, _)| s.received.len() >= 256 && c.counter < *first)
+            || s.received.contains(&c.counter)
+            || c.counter <= high.saturating_sub(RECEIVE_WINDOW)
+            || c.counter > high.saturating_add(RECEIVE_WINDOW)
         {
             return Err(Error::InvalidCiphertext);
         }
-        s.received.insert(c.counter, digest(ciphertext));
-        while s.received.len() > 256 {
-            s.received.pop_first();
-        }
+        s.received.insert(c.counter);
+        let floor = high.max(c.counter).saturating_sub(RECEIVE_WINDOW);
+        s.received.retain(|counter| *counter > floor);
         let bytes = from_b64(&c.body).map_err(|_| Error::InvalidCiphertext)?;
         Ok(PreparedCrypto {
             bytes,

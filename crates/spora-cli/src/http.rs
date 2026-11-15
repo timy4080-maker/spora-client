@@ -55,7 +55,7 @@ impl HttpTransport {
         validate_endpoint(endpoint)?;
         Ok(format!("{}{path}", endpoint.trim_end_matches('/')))
     }
-    fn check(response: &reqwest::blocking::Response) -> Result<()> {
+    fn check(response: &mut reqwest::blocking::Response) -> Result<()> {
         if response
             .headers()
             .get("x-spora-test-only")
@@ -66,6 +66,18 @@ impl HttpTransport {
         }
         if response.status().is_success() {
             return Ok(());
+        }
+        let status = response.status().as_u16();
+        if status == 429 || status >= 500 {
+            let mut body = Vec::new();
+            response
+                .take(65_537)
+                .read_to_end(&mut body)
+                .map_err(|_| Error::Transport)?;
+            if body.len() > 65_536 {
+                return Err(Error::Binding);
+            }
+            return Err(http_retry_error(status, &body));
         }
         Err(match response.status().as_u16() {
             401 | 403 => Error::Unauthorized,
@@ -78,8 +90,8 @@ impl HttpTransport {
             _ => Error::Transport,
         })
     }
-    fn decode<T: DeserializeOwned>(response: reqwest::blocking::Response) -> Result<T> {
-        Self::check(&response)?;
+    fn decode<T: DeserializeOwned>(mut response: reqwest::blocking::Response) -> Result<T> {
+        Self::check(&mut response)?;
         let mut bytes = Vec::new();
         response
             .take(10_485_761)
@@ -98,7 +110,7 @@ impl HttpTransport {
             .json(queue)
             .send()
             .map_err(|_| Error::Transport)?;
-        Self::check(&r)
+        Self::check(&mut { r })
     }
     pub fn service_id(&self, endpoint: &str) -> Result<String> {
         let response = self
@@ -167,7 +179,8 @@ impl Transport for HttpTransport {
             })
             .send()
             .map_err(|_| Error::Transport)?;
-        Self::check(&response)?;
+        let mut response = response;
+        Self::check(&mut response)?;
         if response.status().as_u16() != 204 {
             return Err(Error::Binding);
         }

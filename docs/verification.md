@@ -4,6 +4,8 @@
 
 ## Результат
 
+Повторная проверка после ревью 15.11.2026: fmt и clippy `-D warnings` — PASS; 37 интеграционных сценариев и 2 unit tests — PASS. [Новый лог](verification/review-checks.txt) включает классификацию extended SQLite codes, реальный SQLITE_FULL в send/apply, history admission, per-source recovery, replay boundaries, receipt diagnostics, retry_after и конечный retry budget. Таблица ниже сохраняет свидетельство исходного этапа. CI Linux/Windows добавлен, но его удалённый запуск в этой сессии не заявляется.
+
 | Проверка | Результат | Свидетельство |
 |---|---|---|
 | Rust formatting | PASS | `cargo fmt --all -- --check` |
@@ -45,6 +47,6 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-Fault harness использует фиксированные logical clock значения, реальные SQLite-файлы во временных каталогах и процесс exit 86 без destructors. Случайные IDs/ключи не задают порядок инъекций. Repeated network requests сохраняют исходные envelopes/IDs; timeout/отказы задаются transport wrapper. Это не power-loss, disk destruction, полноценное испытание SQLITE_FULL или криптографический аудит.
+Fault harness использует фиксированные logical clock значения, реальные SQLite-файлы во временных каталогах и процесс exit 86 без destructors. Случайные IDs/ключи не задают порядок инъекций. Repeated network requests сохраняют исходные envelopes/IDs; timeout/отказы задаются transport wrapper. Проверка SQLITE_FULL использует настоящий max_page_count, но не исчерпание физического диска. Power-loss, disk destruction и криптографический аудит не заявляются.
 
 Полные AC-01–AC-19 и gates исходного пакета не объявляются пройденными. SEC-01, SEC-02, полноценный Relay/Gateway, радио, production TLS, read receipt generation и provider control/dependencies ещё требуют реализации. Точные отклонения ограниченного L0 приведены в [implementation-notes.md](implementation-notes.md).

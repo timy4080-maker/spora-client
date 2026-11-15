@@ -43,6 +43,7 @@ Set-Location C:\projects\spora-client
 | `events --profile PATH --after N` | Журнал UI; устаревшая граница даёт JOURNAL_RANGE_LOST |
 | `cancel --profile PATH --message ID` | Остановить новые отправки; поздний device receipt остаётся отдельным фактом |
 | `retry-quarantine --profile PATH` | Явно вернуть карантин в обработку после диагностики |
+| `retry-source --profile PATH --source ID` | Возобновить источник, приостановленный после постоянной ошибки страницы; ID виден в status.source_health |
 | `limits`, `gc`, `block-restore` | Лимиты, безопасная очистка завершённых записей, блокировка известного restore |
 
 Повтор `request_id` должен иметь те же conversation/text/expiry. Он возвращает прежнее сообщение; другие поля дают IDEMPOTENCY_CONFLICT. Если expiry не указан, команда вычисляет его от текущего времени — для повторяемого запроса передавайте сохранённый `expires_at_ms` явно. Каждый процесс заново открывает store: серверная доступность, результат прошлого fetch и память прошлого процесса для `apply` не нужны.
@@ -56,3 +57,5 @@ Set-Location C:\projects\spora-client
 - `docs/verification.md`: фактически выполненные проверки и незакрытые границы приёмки.
 
 Полная реализация RELAY-01, рабочая криптография SEC-01, control/dependency graph выбранной библиотеки, Gateways/MeshCore, production TLS, управление устройствами и SEC-02 в этот этап не входят. Здесь реализовано и проверено подмножество контрактов для синтетического IP-стенда, а не полная готовность всех C/AC/gates. [Точные границы](docs/implementation-notes.md).
+
+Изменения после ревью: [решения F1–F9 и R6](docs/review-resolution.md). `fetch` возвращает saved/deferred/stopped и результаты по каждому source; `status` показывает бюджеты истории, receipt_operations и path errors. Новые параметры `limits`: `--history-rows` и `--history-bytes`. Код по-прежнему распространяется без добавленной лицензии по решению владельца.

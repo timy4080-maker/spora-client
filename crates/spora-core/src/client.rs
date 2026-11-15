@@ -1,7 +1,8 @@
 use crate::store::{event, load_session, save_session, source_id};
 use crate::*;
+use rand::Rng;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 struct PlannedEnvelope {
@@ -32,6 +33,22 @@ pub struct WorkReport {
     pub succeeded: usize,
     pub deferred: usize,
     pub stopped: usize,
+}
+
+#[derive(Default, Debug, Serialize)]
+pub struct FetchReport {
+    pub saved: usize,
+    pub deferred: usize,
+    pub stopped: usize,
+    pub sources: Vec<SourceReport>,
+}
+
+#[derive(Default, Debug, Serialize, Deserialize)]
+pub struct SourceReport {
+    pub source_id: String,
+    pub saved: usize,
+    pub paused: bool,
+    pub error: Option<String>,
 }
 
 fn plan_device(
@@ -94,8 +111,20 @@ fn insert_message(
     contact: &str,
     direction: &str,
     state: &str,
+    limits: &Limits,
 ) -> Result<()> {
-    conn.execute("INSERT INTO messages(message_id,contact_id,conversation_id,direction,kind,operation,state,expires) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![op.message_id,contact,op.conversation_id,direction,if matches!(op.content,Content::Text(_)){"text"}else{"receipt"},encode_operation(op)?,state,op.deliver_before_ms])?;
+    let bytes = encode_operation(op)?;
+    let (rows, used): (i64, i64) = conn.query_row(
+        "SELECT count(*),coalesce(sum(length(operation)),0) FROM messages",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if rows as usize >= limits.history_rows
+        || bytes.len() > limits.history_bytes.saturating_sub(used as usize)
+    {
+        return Err(Error::HistoryQuota);
+    }
+    conn.execute("INSERT INTO messages(message_id,contact_id,conversation_id,direction,kind,operation,state,expires) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![op.message_id,contact,op.conversation_id,direction,if matches!(op.content,Content::Text(_)){"text"}else{"receipt"},bytes,state,op.deliver_before_ms])?;
     Ok(())
 }
 fn parse_seq(text: &str) -> Result<u64> {
@@ -201,6 +230,7 @@ impl Client {
             if fingerprint != plan.fingerprint {
                 return Err(Error::Conflict);
             }
+            tx.commit()?;
             return Ok(id);
         }
         ensure_outbox_budget(
@@ -223,7 +253,14 @@ impl Client {
             insert_envelopes(&tx, &plan.operation, device)?;
             tx.execute("INSERT INTO recipients(message_id,device_id,session_id,own_sync) VALUES(?1,?2,?3,?4)",params![plan.operation.message_id,device.session.peer_device,device.session.session_id,device.session.own_sync])?;
         }
-        insert_message(&tx, &plan.operation, &plan.contact_id, "outgoing", "queued")?;
+        insert_message(
+            &tx,
+            &plan.operation,
+            &plan.contact_id,
+            "outgoing",
+            "queued",
+            &self.limits,
+        )?;
         tx.execute(
             "INSERT INTO requests VALUES(?1,?2,?3,?4)",
             params![
@@ -307,6 +344,7 @@ impl Client {
                 .conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute("UPDATE outbox SET state='pending',worker_id=NULL WHERE state='in_flight' AND lease_until<=?1",[now])?;
+            report.stopped += tx.execute("UPDATE outbox SET state='stopped',last_error='RETRY_BUDGET_EXHAUSTED' WHERE state IN ('pending','backoff') AND attempts>=?1", [MAX_DELIVERY_ATTEMPTS])?;
             tx.execute("UPDATE outbox SET state='stopped',last_error='EXPIRED' WHERE expires<=?1 AND state IN ('pending','backoff','in_flight')",[now])?;
             tx.execute(
                 "UPDATE messages SET state='expired' WHERE state='queued' AND expires<=?1",
@@ -319,6 +357,10 @@ impl Client {
             };
             let worker = new_id();
             tx.execute("UPDATE outbox SET state='in_flight',worker_id=?1,lease_until=?2,attempts=attempts+1 WHERE job_id=?3",params![worker,now+LEASE_MS,job])?;
+            let attempts: i64 =
+                tx.query_row("SELECT attempts FROM outbox WHERE job_id=?1", [&job], |r| {
+                    r.get(0)
+                })?;
             tx.commit()?;
             let route: Route = serde_json::from_str(&route_raw)?;
             let payload: MessagePut = serde_json::from_str(&payload_raw)?;
@@ -347,8 +389,14 @@ impl Client {
                     report.succeeded += 1;
                 }
                 Err(error) => {
-                    let retry = error.retryable() || matches!(error, Error::Quota);
-                    self.conn.execute("UPDATE outbox SET state=?1,next_attempt=?2,last_error=?3,worker_id=NULL WHERE job_id=?4 AND worker_id=?5 AND state='in_flight'",params![if retry{"backoff"}else{"stopped"},now+1000,error.code(),job,worker])?;
+                    let transient = error.retryable() || matches!(error, Error::Quota);
+                    let retry = transient && attempts < MAX_DELIVERY_ATTEMPTS;
+                    let code = if transient && !retry {
+                        "RETRY_BUDGET_EXHAUSTED"
+                    } else {
+                        error.code()
+                    };
+                    self.conn.execute("UPDATE outbox SET state=?1,next_attempt=?2,last_error=?3,worker_id=NULL WHERE job_id=?4 AND worker_id=?5 AND state='in_flight'",params![if retry{"backoff"}else{"stopped"},now.saturating_add(retry_delay_ms(attempts, &error)),code,job,worker])?;
                     if retry {
                         report.deferred += 1;
                     } else {
@@ -365,13 +413,79 @@ impl Client {
         now: i64,
         limit: usize,
         faults: &dyn Faults,
-    ) -> Result<usize> {
-        let mut received = 0;
-        for (_, source, cursor) in self.sources()? {
-            let page = transport.fetch(&source, cursor, limit, now)?;
-            received += self.ingest_page(&source, cursor, &page, faults)?;
+    ) -> Result<FetchReport> {
+        let mut report = FetchReport::default();
+        for (id, source, cursor) in self.sources()? {
+            let key = format!("source_health/{id}");
+            let prior: Option<String> = self
+                .conn
+                .query_row("SELECT value FROM meta WHERE key=?1", [&key], |r| r.get(0))
+                .optional()?;
+            let mut status: SourceReport = match prior {
+                Some(value) => serde_json::from_str(&value)?,
+                None => SourceReport {
+                    source_id: id,
+                    ..SourceReport::default()
+                },
+            };
+            status.saved = 0;
+            if status.paused {
+                report.stopped += 1;
+                report.sources.push(status);
+                continue;
+            }
+            let result = transport
+                .fetch(&source, cursor, limit, now)
+                .and_then(|page| self.ingest_page(&source, cursor, &page, faults));
+            match result {
+                Ok(saved) => {
+                    status.saved = saved;
+                    status.error = None;
+                    report.saved += saved;
+                    self.conn.execute("DELETE FROM meta WHERE key=?1", [&key])?;
+                }
+                Err(error) => {
+                    if error.storage_attention_required() {
+                        return Err(error);
+                    }
+                    status.paused = !error.retryable() && !matches!(error, Error::Quota);
+                    status.error = Some(error.code().into());
+                    let tx = self
+                        .conn
+                        .transaction_with_behavior(TransactionBehavior::Immediate)?;
+                    tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        params![key, serde_json::to_string(&status)?])?;
+                    if status.paused {
+                        event(&tx, "security_attention_required", None, Some(error.code()))?;
+                        report.stopped += 1;
+                    } else {
+                        report.deferred += 1;
+                    }
+                    tx.commit()?;
+                }
+            }
+            report.sources.push(status);
         }
-        Ok(received)
+        Ok(report)
+    }
+    pub fn retry_source(&mut self, id: &str) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sources WHERE source_id=?1)",
+            [id],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            return Err(Error::NotFound);
+        }
+        tx.execute(
+            "DELETE FROM meta WHERE key=?1",
+            [format!("source_health/{id}")],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
     pub fn ingest_page(
         &mut self,
@@ -480,6 +594,7 @@ impl Client {
                 .conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute("UPDATE consume_jobs SET state='pending',worker_id=NULL WHERE state='in_flight' AND lease_until<=?1",[now])?;
+            report.stopped += tx.execute("UPDATE consume_jobs SET state='stopped',last_error='RETRY_BUDGET_EXHAUSTED' WHERE state IN ('pending','backoff') AND attempts>=?1", [MAX_DELIVERY_ATTEMPTS])?;
             let row:Option<(i64,String,String)>=tx.query_row("SELECT inbox_id,source,delivery_id FROM consume_jobs WHERE state IN ('pending','backoff') AND next_attempt<=?1 ORDER BY inbox_id LIMIT 1",[now],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
             let Some((id, source, delivery)) = row else {
                 tx.commit()?;
@@ -487,6 +602,11 @@ impl Client {
             };
             let worker = new_id();
             tx.execute("UPDATE consume_jobs SET state='in_flight',worker_id=?1,lease_until=?2,attempts=attempts+1 WHERE inbox_id=?3",params![worker,now+LEASE_MS,id])?;
+            let attempts: i64 = tx.query_row(
+                "SELECT attempts FROM consume_jobs WHERE inbox_id=?1",
+                [id],
+                |r| r.get(0),
+            )?;
             tx.commit()?;
             let source: Source = serde_json::from_str(&source)?;
             match transport.consume(&source, &delivery, now) {
@@ -496,8 +616,14 @@ impl Client {
                     report.succeeded += 1;
                 }
                 Err(error) => {
-                    let retry = error.retryable() || matches!(error, Error::Quota);
-                    self.conn.execute("UPDATE consume_jobs SET state=?1,worker_id=NULL,next_attempt=?2,last_error=?3 WHERE inbox_id=?4 AND worker_id=?5 AND state='in_flight'",params![if retry{"backoff"}else{"stopped"},now+1000,error.code(),id,worker])?;
+                    let transient = error.retryable() || matches!(error, Error::Quota);
+                    let retry = transient && attempts < MAX_DELIVERY_ATTEMPTS;
+                    let code = if transient && !retry {
+                        "RETRY_BUDGET_EXHAUSTED"
+                    } else {
+                        error.code()
+                    };
+                    self.conn.execute("UPDATE consume_jobs SET state=?1,worker_id=NULL,next_attempt=?2,last_error=?3 WHERE inbox_id=?4 AND worker_id=?5 AND state='in_flight'",params![if retry{"backoff"}else{"stopped"},now.saturating_add(retry_delay_ms(attempts, &error)),code,id,worker])?;
                     if retry {
                         report.deferred += 1;
                     } else {
@@ -529,6 +655,9 @@ impl Client {
             match self.apply_one(provider, id, now, faults) {
                 Ok(()) => report.succeeded += 1,
                 Err(error) => {
+                    if error.storage_attention_required() {
+                        return Err(error);
+                    }
                     let (state, terminal) = match error {
                         Error::NeedKey => ("pending_key", false),
                         Error::UnsupportedSuite => ("pending_suite", false),
@@ -578,6 +707,10 @@ impl Client {
                 .conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
             check_session_revision(&tx, &session)?;
+            if !inbox_pending(&tx, id)? {
+                tx.commit()?;
+                return Ok(());
+            }
             if let Some(receipt) = receipt_id {
                 reissue_receipt(&tx, &receipt, now)?;
             }
@@ -600,11 +733,8 @@ impl Client {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         check_session_revision(&tx, &session)?;
-        let state: String =
-            tx.query_row("SELECT state FROM inbox WHERE inbox_id=?1", [id], |r| {
-                r.get(0)
-            })?;
-        if state == "applied" || state == "rejected" {
+        if !inbox_pending(&tx, id)? {
+            tx.commit()?;
             return Ok(());
         }
         let mut new_state = prepared.state;
@@ -671,12 +801,14 @@ impl Client {
                                 let planned = plan_device(provider, &staged, &ack)?;
                                 new_state = planned.state.clone();
                                 insert_envelopes(&tx, &ack, &planned)?;
+                                tx.execute("INSERT INTO recipients(message_id,device_id,session_id,own_sync) VALUES(?1,?2,?3,?4)",params![ack.message_id,session.peer_device,session.session_id,session.own_sync])?;
                                 insert_message(
                                     &tx,
                                     &ack,
                                     &session.contact_id,
                                     "outgoing",
                                     "queued",
+                                    &self.limits,
                                 )?;
                                 tx.execute("UPDATE sender_streams SET next_seq=next_seq+1 WHERE conversation_id=?1",[&op.conversation_id])?;
                                 insert_message(
@@ -685,6 +817,7 @@ impl Client {
                                     &session.contact_id,
                                     "incoming",
                                     "applied",
+                                    &self.limits,
                                 )?;
                                 receipt_id = Some(ack.message_id);
                                 event(&tx, "message_received", Some(&op.message_id), None)?;
@@ -716,6 +849,7 @@ impl Client {
                                         &session.contact_id,
                                         "incoming",
                                         "applied",
+                                        &self.limits,
                                     )?;
                                 } else {
                                     rejection = Some("UNKNOWN_RECEIPT_BINDING");
@@ -776,7 +910,9 @@ impl Client {
     pub fn snapshot(&mut self) -> Result<serde_json::Value> {
         let tx = self.conn.transaction()?;
         let rows = {
-            let mut stmt=tx.prepare("SELECT message_id,direction,operation,state FROM messages WHERE kind='text' ORDER BY local_id")?;
+            let mut stmt = tx.prepare(
+                "SELECT message_id,direction,operation,state FROM messages ORDER BY local_id",
+            )?;
             stmt.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -788,6 +924,7 @@ impl Client {
             .collect::<std::result::Result<Vec<_>, _>>()?
         };
         let mut messages = Vec::new();
+        let mut receipt_operations = Vec::new();
         for (id, direction, bytes, state) in rows {
             let op = decode_operation(&bytes)?;
             let mut recipients = Vec::new();
@@ -805,13 +942,32 @@ impl Client {
                     .collect::<std::result::Result<Vec<_>, _>>()?;
                 for (device, own, applied, read) in targets {
                     let stored:i64=tx.query_row("SELECT count(*) FROM outbox WHERE operation_id=?1 AND destination=?2 AND receipt IS NOT NULL",params![id,device],|r|r.get(0))?;
-                    recipients.push(json!({"device_id":device,"own_sync":own,"relay_stored_copies":stored,"device_applied":applied,"device_read":read}));
+                    let mut stmt = tx.prepare("SELECT route_id,delivery_id,state,last_error FROM outbox WHERE operation_id=?1 AND destination=?2 ORDER BY rowid")?;
+                    let paths = stmt.query_map(params![id, device], |r| Ok(json!({
+                        "route_id":r.get::<_,String>(0)?, "delivery_id":r.get::<_,String>(1)?,
+                        "state":r.get::<_,String>(2)?, "last_error":r.get::<_,Option<String>>(3)?
+                    })))?.collect::<std::result::Result<Vec<_>, _>>()?;
+                    let mut recipient = json!({"device_id":device,"own_sync":own,"relay_stored_copies":stored,"paths":paths});
+                    if matches!(op.content, Content::Text(_)) {
+                        recipient["device_applied"] = json!(applied);
+                        recipient["device_read"] = json!(read);
+                    }
+                    recipients.push(recipient);
                 }
             }
-            let text = if let Content::Text(text) = op.content {
-                text
-            } else {
-                String::new()
+            let text = match op.content {
+                Content::Text(text) => text,
+                Content::Receipt {
+                    original_message_id,
+                    read,
+                } => {
+                    receipt_operations.push(
+                        json!({"message_id":id,"conversation_id":op.conversation_id,
+                        "original_message_id":original_message_id,"read":read,"direction":direction,
+                        "local_state":state,"recipients":recipients}),
+                    );
+                    continue;
+                }
             };
             let any_peer_applied = recipients
                 .iter()
@@ -831,7 +987,25 @@ impl Client {
             tx.query_row("SELECT value FROM meta WHERE key='journal_base'", [], |r| {
                 r.get(0)
             })?;
+        let journal_base = journal_base.parse::<u64>().map_err(|_| Error::Internal)?;
+        let (history_rows, history_bytes): (i64, i64) = tx.query_row(
+            "SELECT count(*),coalesce(sum(length(operation)),0) FROM messages",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let source_health = {
+            let mut stmt =
+                tx.prepare("SELECT value FROM meta WHERE key LIKE 'source_health/%' ORDER BY key")?;
+            let values = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            values
+                .into_iter()
+                .map(|value| serde_json::from_str::<SourceReport>(&value))
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
         let result = json!({"profile":self.profile,"mode":TEST_SUITE,"snapshot_seq":snapshot_seq,"journal_base_seq":journal_base,"messages":messages,
+            "receipt_operations":receipt_operations,"source_health":source_health,"history_rows":history_rows,"history_bytes":history_bytes,"limits":self.limits,
             "inbox_live":count("inbox","envelope IS NOT NULL")?,"inbox_applied":count("inbox","state='applied'")?,"inbox_rejected":count("inbox","state='rejected'")?,"inbox_quarantine":count("inbox","state='quarantine'")?,
             "consume_pending":count("consume_jobs","state!='done'")?,"outbox_pending":count("outbox","state IN ('pending','backoff','in_flight')")?,"outbox_stopped":count("outbox","state='stopped'")?});
         tx.commit()?;
@@ -896,6 +1070,23 @@ fn check_session_revision(conn: &Connection, session: &Session) -> Result<()> {
     }
     Ok(())
 }
+fn retry_delay_ms(attempt: i64, error: &Error) -> i64 {
+    let cap = (1000_i64 << (attempt - 1).clamp(0, 5)).min(30_000);
+    let jitter = rand::thread_rng().gen_range(0..=cap);
+    let minimum = match error {
+        Error::RetryAfter { retry_after_ms, .. } => (*retry_after_ms).min(i64::MAX as u64) as i64,
+        _ => 0,
+    };
+    jitter.max(minimum)
+}
+
+fn inbox_pending(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT state IN ('stored','pending_key','pending_suite') FROM inbox WHERE inbox_id=?1",
+        [id],
+        |r| r.get(0),
+    )?)
+}
 fn finish_inbox(conn: &Connection, id: i64, state: &str, error: Option<&str>) -> Result<()> {
     conn.execute(
         "UPDATE inbox SET state=?1,error=?2,envelope=NULL WHERE inbox_id=?3",
@@ -907,4 +1098,38 @@ fn reissue_receipt(conn: &Connection, receipt: &str, now: i64) -> Result<()> {
     // Reservation, cooldown and a finite per-job resend budget share the caller transaction.
     conn.execute("UPDATE outbox SET state='pending',next_attempt=?1,last_reissue=?1 WHERE operation_id=?2 AND state='stored' AND expires>?1 AND last_reissue<=?1-1000 AND attempts<8",params![now,receipt])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+    #[test]
+    fn jitter_is_bounded_by_exponential_cap_and_server_minimum() {
+        for (attempt, cap) in [
+            (1, 1000),
+            (2, 2000),
+            (3, 4000),
+            (5, 16_000),
+            (6, 30_000),
+            (16, 30_000),
+        ] {
+            for _ in 0..32 {
+                assert!((0..=cap).contains(&retry_delay_ms(attempt, &Error::Transport)));
+            }
+            assert_eq!(
+                retry_delay_ms(
+                    attempt,
+                    &Error::RetryAfter {
+                        reason: RetryReason::Quota,
+                        retry_after_ms: 45_000
+                    }
+                ),
+                45_000
+            );
+        }
+        assert!(matches!(
+            http_retry_error(429, br#"{"retry_after_ms":-1}"#),
+            Error::Binding
+        ));
+    }
 }

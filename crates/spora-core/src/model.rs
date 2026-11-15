@@ -10,6 +10,7 @@ pub const RETENTION_MS: i64 = 604_800_000;
 pub const DEDUP_MS: i64 = 86_400_000;
 pub const LEASE_MS: i64 = 30_000;
 pub const MAX_ENVELOPE: usize = 65_536;
+pub const MAX_DELIVERY_ATTEMPTS: i64 = 16;
 
 pub fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
@@ -221,10 +222,13 @@ impl Faults for NoFaults {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Limits {
     pub inbox_rows: usize,
     pub inbox_bytes: usize,
     pub outbox_rows: usize,
+    pub history_rows: usize,
+    pub history_bytes: usize,
 }
 impl Default for Limits {
     fn default() -> Self {
@@ -232,6 +236,8 @@ impl Default for Limits {
             inbox_rows: 1024,
             inbox_bytes: 8 * 1024 * 1024,
             outbox_rows: 4096,
+            history_rows: 4096,
+            history_bytes: 16 * 1024 * 1024,
         }
     }
 }

@@ -9,10 +9,7 @@ fn id_bytes(id: &str) -> Result<Vec<u8>> {
 }
 
 pub fn encode_operation(op: &Operation) -> Result<Vec<u8>> {
-    if op.deliver_before_ms < 0
-        || op.deliver_before_ms > 9_007_199_254_740_991
-        || op.sender_seq == 0
-    {
+    if op.deliver_before_ms < 0 || op.deliver_before_ms > 9_007_199_254_740_991 {
         return Err(Error::InvalidArgument("operation time/sequence"));
     }
     let mut e = Encoder::new(Vec::new());
