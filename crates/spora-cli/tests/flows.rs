@@ -143,12 +143,15 @@ impl Lab {
     }
 }
 fn command() -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_spora"));
+    let c = Command::new(env!("CARGO_BIN_EXE_spora"));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        let mut c = c;
         c.creation_flags(0x08000000);
+        return c;
     }
+    #[cfg(not(windows))]
     c
 }
 fn incoming(status: &Value) -> usize {
